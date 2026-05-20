@@ -1,0 +1,323 @@
+/**
+ * ══════════════════════════════════════════════════════════════════
+ * Google Apps Script — Control Vehicular
+ * Papeles Nacionales S.A.S.
+ * v2.1 — 2024
+ * ══════════════════════════════════════════════════════════════════
+ *
+ * INSTRUCCIONES DE INSTALACIÓN:
+ * 1. Abra Google Drive → Nuevo → Google Sheets → nómbrelo "Control Vehicular PN"
+ * 2. En el menú: Extensiones → Apps Script
+ * 3. Borre el contenido y pegue TODO este archivo
+ * 4. Guarde (Ctrl+S)
+ * 5. Ejecute la función "inicializar()" UNA VEZ para crear las hojas
+ * 6. Despliegue: Implementar → Nueva implementación
+ *    - Tipo: Aplicación web
+ *    - Ejecutar como: Yo (su cuenta)
+ *    - Quién puede acceder: Cualquier persona (Anyone)
+ * 7. Copie la URL del Web App y péguela en la app (Configuración Inicial)
+ * ══════════════════════════════════════════════════════════════════
+ */
+
+// ── Nombres de hojas ───────────────────────────────────────────────
+const HOJA_REGISTROS   = 'Registros';
+const HOJA_RECURRENTES = 'Recurrentes';
+const HOJA_CONFIG      = 'Config';
+
+// ── Cabeceras ──────────────────────────────────────────────────────
+const HEADERS_REG = [
+  'ID','Fecha','Portería','Movimiento','Tipo',
+  'Placa','Conductor','Guarda','Visita A','Observaciones','Timestamp'
+];
+const HEADERS_RV = ['ID','Placa','Conductor','Tipo'];
+const HEADERS_CFG = ['Clave','Valor'];
+
+/* ══════════════════════════════════════════════════════════════════
+   INICIALIZACIÓN — Ejecutar una sola vez
+══════════════════════════════════════════════════════════════════ */
+function inicializar() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // Hoja de Registros
+  let hReg = ss.getSheetByName(HOJA_REGISTROS);
+  if (!hReg) {
+    hReg = ss.insertSheet(HOJA_REGISTROS);
+  }
+  if (hReg.getLastRow() === 0) {
+    hReg.appendRow(HEADERS_REG);
+    hReg.getRange(1, 1, 1, HEADERS_REG.length)
+      .setBackground('#1a6b1e').setFontColor('#ffffff').setFontWeight('bold');
+    hReg.setFrozenRows(1);
+    hReg.setColumnWidth(2, 140); // Fecha
+    hReg.setColumnWidth(3, 160); // Portería
+    hReg.setColumnWidth(6, 90);  // Placa
+  }
+
+  // Hoja de Recurrentes
+  let hRv = ss.getSheetByName(HOJA_RECURRENTES);
+  if (!hRv) {
+    hRv = ss.insertSheet(HOJA_RECURRENTES);
+  }
+  if (hRv.getLastRow() === 0) {
+    hRv.appendRow(HEADERS_RV);
+    hRv.getRange(1, 1, 1, HEADERS_RV.length)
+      .setBackground('#2e7d32').setFontColor('#ffffff').setFontWeight('bold');
+    hRv.setFrozenRows(1);
+  }
+
+  // Hoja de Config
+  let hCfg = ss.getSheetByName(HOJA_CONFIG);
+  if (!hCfg) {
+    hCfg = ss.insertSheet(HOJA_CONFIG);
+    hCfg.appendRow(HEADERS_CFG);
+    hCfg.appendRow(['version', '2.1']);
+    hCfg.appendRow(['creado', new Date().toISOString()]);
+    hCfg.getRange(1, 1, 1, 2)
+      .setBackground('#0d3d12').setFontColor('#ffffff').setFontWeight('bold');
+  }
+
+  SpreadsheetApp.getUi().alert('✅ Hojas inicializadas correctamente.\n\nAhora puede desplegar el Web App.');
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   UTILIDADES
+══════════════════════════════════════════════════════════════════ */
+function respJson(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function respError(msg, code) {
+  return respJson({ error: true, mensaje: msg, codigo: code || 400 });
+}
+
+// Sanitización básica en el servidor
+function sanitize(val, maxLen) {
+  if (val === null || val === undefined) return '';
+  const s = String(val).replace(/[<>"'`]/g, '').trim();
+  return maxLen ? s.slice(0, maxLen) : s;
+}
+
+function validarPlaca(placa) {
+  return /^[A-Z0-9]{5,8}$/.test(placa);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   LEER HOJAS
+══════════════════════════════════════════════════════════════════ */
+function leerRegistros(porteria) {
+  const ss   = SpreadsheetApp.getActiveSpreadsheet();
+  const hoja = ss.getSheetByName(HOJA_REGISTROS);
+  if (!hoja || hoja.getLastRow() < 2) return [];
+
+  const data = hoja.getRange(2, 1, hoja.getLastRow() - 1, HEADERS_REG.length).getValues();
+  const registros = data
+    .filter(r => r[0]) // Solo filas con ID
+    .map(r => ({
+      id:        String(r[0]||''),
+      fecha:     String(r[1]||''),
+      porteria:  String(r[2]||''),
+      movimiento:String(r[3]||''),
+      tipo:      String(r[4]||''),
+      placa:     String(r[5]||''),
+      conductor: String(r[6]||''),
+      guarda:    String(r[7]||''),
+      visitaA:   String(r[8]||''),
+      obs:       String(r[9]||''),
+      ts:        String(r[10]||''),
+    }))
+    .reverse(); // Más recientes primero
+
+  if (porteria) {
+    return registros.filter(r => r.porteria === porteria);
+  }
+  // Limitar a 1000 registros más recientes para el admin
+  return registros.slice(0, 1000);
+}
+
+function leerRecurrentes() {
+  const ss   = SpreadsheetApp.getActiveSpreadsheet();
+  const hoja = ss.getSheetByName(HOJA_RECURRENTES);
+  if (!hoja || hoja.getLastRow() < 2) return [];
+
+  const data = hoja.getRange(2, 1, hoja.getLastRow() - 1, HEADERS_RV.length).getValues();
+  return data
+    .filter(r => r[0])
+    .map(r => ({
+      id:        String(r[0]||''),
+      placa:     String(r[1]||''),
+      conductor: String(r[2]||''),
+      tipo:      String(r[3]||''),
+    }));
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   GET — Consultas
+══════════════════════════════════════════════════════════════════ */
+function doGet(e) {
+  try {
+    const params  = e.parameter || {};
+    const accion  = params.accion || '';
+    const porteria= sanitize(params.porteria, 60);
+
+    if (accion === 'registros') {
+      const registros = leerRegistros(porteria || null);
+      return respJson({ ok: true, registros });
+    }
+
+    if (accion === 'recurrentes') {
+      const recurrentes = leerRecurrentes();
+      return respJson({ ok: true, recurrentes });
+    }
+
+    if (accion === 'ping') {
+      return respJson({ ok: true, version: '2.1', ts: new Date().toISOString() });
+    }
+
+    return respError('Acción desconocida');
+  } catch(err) {
+    console.error('doGet error:', err);
+    return respError('Error interno: ' + err.message, 500);
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   POST — Escritura
+══════════════════════════════════════════════════════════════════ */
+function doPost(e) {
+  try {
+    let body = {};
+    try {
+      body = JSON.parse(e.postData.contents || '{}');
+    } catch {
+      return respError('JSON inválido');
+    }
+
+    const op = sanitize(body.tipo_operacion, 40);
+
+    // ── Guardar registro ──────────────────────────────────────────
+    if (op === 'registro') {
+      const placa = sanitize(body.placa, 10).toUpperCase();
+      if (!validarPlaca(placa)) return respError('Placa inválida');
+
+      const mov = sanitize(body.movimiento, 10).toLowerCase();
+      if (!['ingreso','salida'].includes(mov)) return respError('Movimiento inválido');
+
+      const tiposValidos = [
+        'Residente','Gerente','Visitante','Contratista',
+        'Colaborador','Colaborador Biopacol'
+      ];
+      const tipo = sanitize(body.tipo, 30);
+      if (!tiposValidos.includes(tipo)) return respError('Tipo inválido');
+
+      const ss   = SpreadsheetApp.getActiveSpreadsheet();
+      const hoja = ss.getSheetByName(HOJA_REGISTROS);
+      if (!hoja) return respError('Hoja no encontrada');
+
+      hoja.appendRow([
+        sanitize(body.id,       40),   // ID
+        sanitize(body.fecha,    30),   // Fecha legible
+        sanitize(body.porteria, 50),   // Portería
+        mov,                           // movimiento
+        tipo,                          // tipo
+        placa,                         // placa
+        sanitize(body.conductor,120),  // conductor
+        sanitize(body.guarda,   80),   // guarda
+        sanitize(body.visitaA,  120),  // visitaA
+        sanitize(body.obs,      500),  // obs
+        sanitize(body.ts,       30),   // timestamp ISO
+      ]);
+
+      // Auto-ajustar ancho columnas ocasionalmente
+      if (hoja.getLastRow() % 100 === 0) {
+        try { hoja.autoResizeColumns(1, HEADERS_REG.length); } catch {}
+      }
+
+      return respJson({ ok: true, id: body.id });
+    }
+
+    // ── Agregar recurrente ────────────────────────────────────────
+    if (op === 'recurrente_agregar') {
+      const placa = sanitize(body.placa, 10).toUpperCase();
+      if (!validarPlaca(placa)) return respError('Placa inválida');
+
+      const ss   = SpreadsheetApp.getActiveSpreadsheet();
+      const hoja = ss.getSheetByName(HOJA_RECURRENTES);
+      if (!hoja) return respError('Hoja no encontrada');
+
+      // Verificar duplicado
+      const existentes = leerRecurrentes();
+      if (existentes.find(v => v.placa === placa)) {
+        return respError('Placa ya existe');
+      }
+
+      hoja.appendRow([
+        sanitize(body.id,        40),
+        placa,
+        sanitize(body.conductor, 120),
+        sanitize(body.tipo,      30),
+      ]);
+      return respJson({ ok: true });
+    }
+
+    // ── Eliminar recurrente ───────────────────────────────────────
+    if (op === 'recurrente_eliminar') {
+      const idBuscar = sanitize(body.id, 40);
+      if (!idBuscar) return respError('ID requerido');
+
+      const ss   = SpreadsheetApp.getActiveSpreadsheet();
+      const hoja = ss.getSheetByName(HOJA_RECURRENTES);
+      if (!hoja || hoja.getLastRow() < 2) return respJson({ ok: true, eliminado: false });
+
+      const data = hoja.getDataRange().getValues();
+      for (let i = data.length - 1; i >= 1; i--) {
+        if (String(data[i][0]) === idBuscar) {
+          hoja.deleteRow(i + 1);
+          return respJson({ ok: true, eliminado: true });
+        }
+      }
+      return respJson({ ok: true, eliminado: false });
+    }
+
+    return respError('Operación no reconocida');
+
+  } catch(err) {
+    console.error('doPost error:', err);
+    return respError('Error interno: ' + err.message, 500);
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   FUNCIÓN DE PRUEBA — Ejecutar desde el editor para verificar
+══════════════════════════════════════════════════════════════════ */
+function testConexion() {
+  const regs = leerRegistros();
+  const rvs  = leerRecurrentes();
+  Logger.log('Registros: ' + regs.length);
+  Logger.log('Recurrentes: ' + rvs.length);
+  Logger.log('✅ Conexión OK');
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   EXPORTAR BACKUP — Se puede llamar manualmente o con trigger
+══════════════════════════════════════════════════════════════════ */
+function exportarBackupCSV() {
+  const ss        = SpreadsheetApp.getActiveSpreadsheet();
+  const hoja      = ss.getSheetByName(HOJA_REGISTROS);
+  if (!hoja || hoja.getLastRow() < 2) {
+    SpreadsheetApp.getUi().alert('No hay registros para exportar.');
+    return;
+  }
+  const datos     = hoja.getDataRange().getValues();
+  const fecha     = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM-dd');
+  const nombre    = `Backup_CtrlVehicular_PN_${fecha}.csv`;
+
+  const csv = datos.map(fila =>
+    fila.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')
+  ).join('\r\n');
+
+  // Guardar en Drive
+  const archivo = DriveApp.createFile(nombre, '\uFEFF' + csv, MimeType.CSV);
+  SpreadsheetApp.getUi().alert(`✅ Backup guardado en Drive:\n${archivo.getName()}`);
+}
